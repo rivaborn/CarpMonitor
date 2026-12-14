@@ -261,13 +261,16 @@ def wait_for_egress(cfg: Cfg) -> bool:
 # --------------------------------------------------------------------------
 def notify(cfg: Cfg, title: str, message: str, tags: str = "warning",
            priority: str = "5", click: str | None = None) -> None:
-    url = f"{cfg.ntfy}/{cfg.ntfy_topic}"
-    headers = {"Title": title, "Tags": tags, "Priority": str(priority)}
+    # JSON publish to the base URL, not header-based: HTTP headers are latin-1,
+    # so a non-ASCII Title (e.g. an em dash) made every such POST fail.
+    body = {"topic": cfg.ntfy_topic, "title": title, "message": message,
+            "tags": [t for t in tags.split(",") if t], "priority": int(priority)}
     if click:
-        headers["Click"] = click
+        body["click"] = click
     try:
-        req = urllib.request.Request(url, data=message.encode("utf-8"),
-                                     headers=headers, method="POST")
+        req = urllib.request.Request(cfg.ntfy, data=json.dumps(body).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"},
+                                     method="POST")
         urllib.request.urlopen(req, timeout=10)
         log.info("ntfy: %s — %s", title, message)
     except Exception as e:  # noqa: BLE001 - alerting is best-effort
@@ -342,7 +345,7 @@ def attempt_failover(cfg: Cfg, state: dict, dry_run: bool) -> None:
                      cfg.demotion, cfg.primary[0])
             _latch_fired(cfg, state, True,
                          f"graceful demotion (+{cfg.demotion}) on primary {cfg.primary[0]}", None)
-        elif ssh_reachable(cfg, cfg.host):
+        elif cfg.vmid > 0 and ssh_reachable(cfg, cfg.host):
             log.info("[DRY-RUN] would run: qm stop %d on host %s", cfg.vmid, cfg.host[0])
             _latch_fired(cfg, state, True,
                          f"hard stop of VM {cfg.vmid} on host {cfg.host[0]}", None)
@@ -364,6 +367,19 @@ def attempt_failover(cfg: Cfg, state: dict, dry_run: bool) -> None:
         recovered = wait_for_egress(cfg)
         _latch_fired(cfg, state, False,
                      f"graceful demotion (+{cfg.demotion}) on primary {cfg.primary[0]}", recovered)
+        return
+    if cfg.vmid <= 0:
+        # VMID=0: the primary is baremetal, so there is no hard lever.
+        log.error("Lever 1 (demotion) rc=%s: %s; Lever 2 disabled (VMID=0)",
+                  rc, (err or out).strip())
+        _hold(cfg, state,
+              "primary unreachable and no hard lever (VMID=0, baremetal) — on-site recovery needed",
+              "CARP watchdog: CRITICAL — HELD",
+              f"Gateway is wedged and the backup has internet, but the primary firewall "
+              f"({cfg.primary[0]}) is unreachable over SSH, so it cannot be demoted, and "
+              f"there is no hard lever (VMID=0). On-site recovery needed: power-cycle "
+              f"the primary.",
+              tags="rotating_light,sos", priority="5")
         return
     log.error("Lever 1 (demotion) rc=%s: %s — escalating to VM stop", rc, (err or out).strip())
 

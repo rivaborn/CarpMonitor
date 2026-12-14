@@ -24,6 +24,19 @@ Load precedence (low → high): built-in defaults → `config.env` → `.env` �
 environment. The daemon refuses to start if any required private value
 (`GATEWAY_VIP`, `PRIMARY`, `BACKUP`, `HOST`, `NTFY`) is unset.
 
+## Sites
+
+One codebase, deployed to both sites; only `.env` (and `NTFY_TOPIC`) differ.
+
+| Site              | Watchdog host           | Pair (primary / backup)     | `VMID`           | ntfy topic               |
+| ----------------- | ----------------------- | --------------------------- | ---------------- | ------------------------ |
+| Saginaw           | SagComputeStick `.50.5` | `.50.2` (VM 102) / `.50.3`  | `102`            | `carp-watchdog`          |
+| Coachman (Site A) | pve-primary `.1.14`     | `.1.3` (baremetal) / `.1.2` | `0` (no Lever 2) | `carp-watchdog-coachman` |
+
+The committed `config.env` and the local `.env` are Saginaw's; Coachman's live
+only on `.1.14`. `pfsense/wan-carp-demote.sh` is deployed at Coachman only (its
+backup address and ntfy topic are Coachman's).
+
 ## Layout (mirrors deploy paths)
 
 | Repo path                                     | Deploys to                                   | Mode | Owner          |
@@ -48,7 +61,7 @@ firewall whether it can reach the internet; if not (ISP/upstream outage) it
 `HELD`s and does **not** fail over. If the backup is fine, it fires the lever
 ladder: **(1)** `sysctl net.inet.carp.demotion=<DEMOTION>` on the primary
 (reversible), then polls egress; **(2)** if that fails, `qm stop <VMID>` on the
-hypervisor host. Either success → `FIRED` + latched. Both unavailable → `HELD`
+hypervisor host (skipped when `VMID=0`, i.e. a baremetal primary). Either success → `FIRED` + latched. Both unavailable → `HELD`
 CRITICAL. The latch (persisted in `state.json`) prevents flapping until
 `carp-watchdog-reset` runs. While latched the watchdog takes no action, so it
 repeats a "still FIRED/HELD" ntfy every `REALERT_SECONDS` (6 h; `0` = never),
